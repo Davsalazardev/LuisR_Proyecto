@@ -4,16 +4,19 @@ const { Pool } = require('pg');
 const app = express();
 app.use(express.json());
 
-const PORT = process.env.PORT || 8003;
-const CART_SERVICE_URL = process.env.CART_SERVICE_URL || 'http://10.0.1.30:8002';
+const PORT = Number(process.env.ORDERS_SERVICE_PORT || process.env.PORT || 8003);
+const CART_SERVICE_URL = process.env.CART_API_URL || process.env.CART_SERVICE_URL || 'http://10.0.2.20:8002';
+const HTTP_TIMEOUT_MS = Number(process.env.SERVICE_HTTP_TIMEOUT_MS || 3000);
 
-const pool = new Pool({
-  host: process.env.PGHOST || '127.0.0.1',
-  port: Number(process.env.PGPORT || 5432),
-  database: process.env.PGDATABASE || 'tienda_ordenes',
-  user: process.env.PGUSER || 'postgres',
-  password: process.env.PGPASSWORD || 'postgres',
-});
+const pool = process.env.DATABASE_URL
+  ? new Pool({ connectionString: process.env.DATABASE_URL })
+  : new Pool({
+      host: process.env.POSTGRES_HOST || process.env.PGHOST || '127.0.0.1',
+      port: Number(process.env.POSTGRES_PORT || process.env.PGPORT || 5432),
+      database: process.env.POSTGRES_DB || process.env.PGDATABASE || 'tienda_ordenes',
+      user: process.env.POSTGRES_USER || process.env.PGUSER || 'orders_admin',
+      password: process.env.POSTGRES_PASSWORD || process.env.PGPASSWORD || 'postgres',
+    });
 
 function normalizeCartItems(cartData) {
   const raw = Array.isArray(cartData) ? cartData : (cartData?.items || []);
@@ -68,7 +71,7 @@ app.post('/orders/confirm', async (req, res) => {
   let cartData;
   try {
     const cartResp = await fetch(`${CART_SERVICE_URL}/carts/${encodeURIComponent(userIdCarrito)}`, {
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
     if (!cartResp.ok) {
       return res.status(502).json({
@@ -105,7 +108,7 @@ app.post('/orders/confirm', async (req, res) => {
     try {
       const delResp = await fetch(`${CART_SERVICE_URL}/carts/${encodeURIComponent(userIdCarrito)}`, {
         method: 'DELETE',
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
       if (!delResp.ok) cartCleared = false;
     } catch {
