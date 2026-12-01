@@ -13,8 +13,8 @@ CREDS_FILE="${3:?Indica ruta a tienda-creds.txt}"
 # shellcheck disable=SC1090
 source "$CREDS_FILE"
 
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -i "$PEM_PATH")
-JUMP_OPTS=(-o StrictHostKeyChecking=accept-new -i "$PEM_PATH" -J "ubuntu@${BASTION_IP}")
+SSH_OPTS=(-o StrictHostKeyChecking=no -i "$PEM_PATH")
+JUMP_OPTS=(-o StrictHostKeyChecking=no -i "$PEM_PATH" -J "ubuntu@${BASTION_IP}")
 
 echo "[1/4] Copiando interfaz mínima al Gateway (${BASTION_IP})..."
 scp "${SSH_OPTS[@]}" gateway/index.html "ubuntu@${BASTION_IP}:/tmp/index.html"
@@ -25,7 +25,7 @@ scp "${JUMP_OPTS[@]}" -r services/catalog-service "ubuntu@10.0.1.20:/tmp/catalog
 ssh "${JUMP_OPTS[@]}" ubuntu@10.0.1.20 "
   cd /tmp/catalog-service &&
   docker build -t tienda-catalog-service . &&
-  (docker rm -f tienda-catalog-service 2>/dev/null || true) &&
+  docker rm -f tienda-catalog-service 2>/dev/null || true &&
   docker run -d --name tienda-catalog-service --restart unless-stopped --network host \
     -e STORAGE_MODE=db -e CATALOG_SERVICE_PORT=8001 \
     -e MONGO_URI='mongodb://catalog_admin:${MONGO_PASS}@127.0.0.1:27017/tienda_catalogo?authSource=admin' \
@@ -38,7 +38,7 @@ scp "${JUMP_OPTS[@]}" -r services/cart-service "ubuntu@10.0.1.30:/tmp/cart-servi
 ssh "${JUMP_OPTS[@]}" ubuntu@10.0.1.30 "
   cd /tmp/cart-service &&
   docker build -t tienda-cart-service . &&
-  (docker rm -f tienda-cart-service 2>/dev/null || true) &&
+  docker rm -f tienda-cart-service 2>/dev/null || true &&
   docker run -d --name tienda-cart-service --restart unless-stopped --network host \
     -e STORAGE_MODE=db -e CART_SERVICE_PORT=8002 \
     -e REDIS_CART_HOST=127.0.0.1 -e REDIS_CART_PORT=6379 -e REDIS_CART_PASSWORD='${REDIS_CART_PASS}' \
@@ -50,7 +50,7 @@ scp "${JUMP_OPTS[@]}" -r services/orders-inventory-service "ubuntu@10.0.1.40:/tm
 ssh "${JUMP_OPTS[@]}" ubuntu@10.0.1.40 "
   cd /tmp/orders-inventory-service &&
   docker build -t tienda-orders-service . &&
-  (docker rm -f tienda-orders-service 2>/dev/null || true) &&
+  docker rm -f tienda-orders-service 2>/dev/null || true &&
   docker run -d --name tienda-orders-service --restart unless-stopped --network host \
     -e STORAGE_MODE=db -e ORDERS_SERVICE_PORT=8003 \
     -e DATABASE_URL='postgresql://orders_admin:${PG_PASS}@127.0.0.1:5432/tienda_ordenes' \
