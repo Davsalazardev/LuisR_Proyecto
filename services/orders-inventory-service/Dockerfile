@@ -1,7 +1,13 @@
-﻿FROM node:20-alpine
+FROM python:3.11-slim
+
 WORKDIR /app
-COPY package*.json ./
-RUN npm install --omit=dev
-COPY src ./src
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app.py storage.py ./
+
+ENV ORDERS_SERVICE_PORT=8003
+ENV STORAGE_MODE=db
 EXPOSE 8003
-CMD ["npm", "start"]
+
+CMD ["gunicorn", "--bind", "0.0.0.0:8003", "--workers", "2", "--threads", "4", "--timeout", "15", "app:app"]

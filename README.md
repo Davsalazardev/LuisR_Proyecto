@@ -1,81 +1,57 @@
 # Tienda Departamental en AWS
 
-> **¿Qué te toca hacer y cuándo es tu turno?** Revisa el plan de trabajo en cadena (un solo turno por persona, sin retrabajo) en **[docs/reparto-equipo.md](docs/reparto-equipo.md)**.
+Tienda con tres microservicios Flask, Nginx como gateway y una interfaz web de demostración.
 
-Proyecto de tienda departamental dividida en **tres microservicios independientes** desplegados en AWS EC2, donde cada base de datos resuelve el problema para el que es más adecuada:
+| Servicio | Puerto interno | Almacenamiento |
+|---|---|---|
+| Catálogo | 8001 | MongoDB y Redis para caché |
+| Carrito y sesiones | 8002 | Redis con expiración |
+| Órdenes e inventario | 8003 | PostgreSQL |
 
-| Servicio | Carpeta | Puerto | Base de Datos | Motor |
-|---|---|---|---|---|
-| **Catálogo** | [services/catalog-service/](services/catalog-service/) | `8001` | Documental + Caché | MongoDB 7 + Redis 7 (`allkeys-lru`) |
-| **Carrito** | [services/cart-service/](services/cart-service/) | `8002` | Clave-Valor | Redis 7 (AOF) |
-| **Órdenes e Inventario** | [services/orders-inventory-service/](services/orders-inventory-service/) | `8003` | Relacional | PostgreSQL 16 |
+[Arquitectura](docs/arquitectura.svg) · [Modelo relacional](docs/modelo-relacional.svg) · [Decisiones de diseño](docs/decisiones-diseno.md) · [Reparto del equipo](docs/reparto-equipo.md) · [Resultados de referencia](docs/resultados-referencia.md)
 
----
+La integración final incorpora la implementación Flask de la versión de referencia. Las implementaciones anteriores del equipo y sus aportaciones se pueden consultar en el historial Git y en las ramas de cada módulo.
 
-## Estructura del Repositorio
+## Levantar TODO en local (con Docker)
 
-```text
-.
-├── .env.example                      # Variables de entorno de ejemplo (NO subir .env)
-├── .gitignore                        # Bloquea .env, *.pem, credenciales y dependencias
-├── docs/
-│   ├── arquitectura.svg              # Diagrama de VPC, subredes, Security Groups y servicios
-│   ├── modelo-relacional.svg         # Diagrama ER de PostgreSQL
-│   ├── decisiones-diseno.md          # Qué dato vive en cada BD, caché, TTL y tolerancia a fallos
-│   ├── reparto-equipo.md             # Roles, ramas Git y cronograma
-│   └── evidencia-infraestructura.md  # Guía de despliegue en EC2 y verificación de BDs
-├── databases/
-│   ├── postgres/                     # init.sql (tablas, CHECK, confirmar_compra) y verify.sql
-│   ├── mongodb/                      # init.js ($jsonSchema, índices, seed), verify.js y ejemplos JSON
-│   └── redis/                        # estructura-claves.md, redis-cart.conf, redis-cache.conf y verify.sh
-├── infrastructure/
-│   ├── aws/                          # security-groups.md, provision-aws.sh y cloudshell-all-in-one.sh
-│   └── ec2/                          # docker-compose.yml por instancia EC2 + Nginx Gateway
-└── services/
-    ├── catalog-service/              # Módulo Catálogo (Entrega 2)
-    ├── cart-service/                 # Módulo Carrito y Sesiones (Entrega 2)
-    └── orders-inventory-service/     # Módulo Órdenes e Inventario (Entrega 2)
+```bash
+docker compose up -d --build
+```
+- **Interfaz web demo:** http://localhost:8080
+- **Health checks:** `/health`, `/api/catalog/health`, `/api/cart/health`, `/api/orders/health`
+- **Swagger UI:** `/api/catalog/docs`, `/api/cart/docs`, `/api/orders/docs`
+- **Postman:** importar `tests/postman_collection.json`
+
+## Ejecutar las tres pruebas en el entorno local de demostración
+
+Las pruebas de fallos y concurrencia detienen contenedores y modifican datos de demostración. Ejecutarlas contra el stack local con datos de prueba. Para medir AWS, ejecutar la prueba de rendimiento contra el gateway y realizar la prueba de fallos desde las instancias correspondientes.
+
+```bash
+python3 -m pip install httpx
+
+# 1. Prueba de rendimiento (100 peticiones con/sin caché + gráfica SVG)
+python3 tests/perf_cache_test.py --url http://localhost:8080/api/catalog/products/prod-ref-lg-001 --n 100
+
+# 2. Prueba de fallos (apaga contenedores Redis, verifica error controlado y recuperación)
+BASE_URL=http://localhost:8080 ./tests/fault_tolerance_test.sh
+
+# 3. Prueba de concurrencia (2 compras simultáneas del último artículo -> 201 + 409, stock = 0)
+python3 tests/concurrency_test.py --orders-url http://localhost:8080/api/orders --sku REF-LG-001
 ```
 
----
+## Probar todo SIN Docker (verificación automatizada local)
 
-## Cómo empezar (para el equipo)
+```bash
+python3 -m pip install -r services/catalog-service/requirements.txt -r services/orders-inventory-service/requirements.txt
+python3 tests/verify_e2e_local.py
+```
 
-1. **Clona el repositorio y crea tu rama de módulo:**
+## Desplegar todo en AWS EC2
+
+1. En **AWS CloudShell**, subir y ejecutar `infrastructure/aws/cloudshell-all-in-one.sh` (crea VPC, Security Groups, 4 EC2 `t3.micro`, las 3 BDs y Nginx).
+2. Desplegar los 3 servicios y la interfaz web vía Bastión SSH:
    ```bash
-   git clone https://github.com/Davsalazardev/LuisR_Proyecto.git
-   cd LuisR_Proyecto
-   cp .env.example .env
+   ./infrastructure/aws/deploy-services-ec2.sh <IP_PUBLICA_BASTION> ~/tienda-departamental-key.pem ~/tienda-creds.txt
    ```
-   Edita `.env` con contraseñas locales (`.env` está ignorado en `.gitignore`).
-
-2. **Trabaja en tu rama según tu módulo** (detalle completo en [docs/reparto-equipo.md](docs/reparto-equipo.md)):
-   - `feat/infra-aws` — **German David Hernandez Castro**: Infraestructura AWS (EC2, VPC, Security Groups, BDs) y Nginx Gateway
-   - `feat/orders-service` — **Lizbeth Segundo Garcia**: `services/orders-inventory-service/` + transacción ACID en PostgreSQL
-   - `feat/catalog-mongodb` — **Bran Elton Duque Hernandez**: MongoDB (`$jsonSchema` + índices) + `services/catalog-service/`
-   - `feat/cart-redis-cache` — **Abraham**: Redis (cache-aside, TTL, invalidación), `services/cart-service/` y prueba de rendimiento
-   - `feat/integration-tests` — **Roque Martinez**: Integración API, Swagger/Postman, pruebas de fallos/concurrencia y reporte final
-   - *(Base del proyecto, modelos de datos, scripts y Entrega 1 completados por **David Eduardo Salazar Mireles**)*
-
-3. **Levantar las bases de datos con Docker Compose:**
-   - **Catálogo (MongoDB + Redis Caché):**
-     ```bash
-     docker compose --env-file .env -f infrastructure/ec2/catalog/docker-compose.yml up -d
-     ```
-   - **Carrito (Redis Carrito/Sesiones):**
-     ```bash
-     docker compose --env-file .env -f infrastructure/ec2/cart/docker-compose.yml up -d
-     ```
-   - **Órdenes e Inventario (PostgreSQL):**
-     ```bash
-     docker compose --env-file .env -f infrastructure/ec2/orders/docker-compose.yml up -d
-     ```
-
----
-
-## Reglas del Proyecto
-
-- **Aislamiento de bases de datos:** cada servicio accede únicamente a su propia base de datos; la comunicación entre servicios es solo por API HTTP con timeouts cortos.
-- **Health check obligatorio:** cada servicio debe exponer `GET /health` y responder con error controlado si una dependencia falla.
-- **Seguridad:** nunca subir archivos `.env`, llaves `.pem` ni credenciales de AWS al repositorio.
-- **Costos AWS:** usar instancias `t3.micro` / `t2.micro` (Capa Gratuita) y detenerlas al terminar las pruebas.
+3. Validar los tres servicios por el gateway y registrar los resultados del entorno desplegado en [el reporte](docs/REPORTE_PRUEBAS_PLANTILLA.md).
+4. **Al terminar**, detener las 4 instancias EC2 (`aws ec2 stop-instances ...`).

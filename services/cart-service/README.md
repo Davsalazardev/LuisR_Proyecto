@@ -1,9 +1,9 @@
-# cart-service (Entrega 2 — Abraham)
+# cart-service
 
 Microservicio de Carrito y Sesiones (puerto interno `8002`).
 
 - **Base de datos propia**: Redis 7 (`redis-cart`, persistencia AOF).
-- **Endpoints planificados**:
+- **Endpoints**:
   - `GET /health`
   - `POST /sessions` / `GET /sessions/:sessionId` / `DELETE /sessions/:sessionId`
   - `GET /carts/:userId`

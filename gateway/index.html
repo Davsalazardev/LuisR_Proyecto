@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tienda Departamental AWS — Demo</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; margin: 0; background: #f5f5f5; color: #222; }
+    header { background: #1f2937; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { margin: 0; font-size: 18px; }
+    .health { font-size: 12px; display: flex; gap: 10px; }
+    .pill { background: #374151; padding: 4px 8px; border-radius: 4px; }
+    .ok { background: #166534; }
+    .warn { background: #92400e; }
+    .err { background: #991b1b; }
+    main { max-width: 1180px; margin: 18px auto; padding: 0 16px; display: grid; grid-template-columns: 2fr 1fr; gap: 18px; }
+    .panel { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 16px; margin-bottom: 16px; }
+    h2 { margin-top: 0; font-size: 16px; border-bottom: 1px solid #eee; padding-bottom: 6px; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    input, select, button { padding: 7px 10px; font-size: 13px; border: 1px solid #ccc; border-radius: 4px; }
+    button { background: #1f2937; color: #fff; border: none; cursor: pointer; }
+    button.secondary { background: #e5e7eb; color: #111; }
+    button.danger { background: #b91c1c; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+    .card { border: 1px solid #ddd; border-radius: 6px; padding: 12px; background: #fafafa; }
+    .card h3 { margin: 0 0 6px 0; font-size: 14px; }
+    .price { font-weight: bold; color: #111; margin: 6px 0; }
+    .meta { font-size: 12px; color: #555; }
+    pre { background: #f3f4f6; padding: 8px; font-size: 11px; overflow-x: auto; border-radius: 4px; }
+    .msg { padding: 8px 10px; border-radius: 4px; margin-bottom: 10px; font-size: 13px; display: none; }
+    .msg.ok { display: block; background: #dcfce7; color: #166534; }
+    .msg.err { display: block; background: #fee2e2; color: #991b1b; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Tienda Departamental — Microservicios AWS</h1>
+    <div class="health" id="healthBar">
+      <span class="pill" id="h-cat">Catálogo: ...</span>
+      <span class="pill" id="h-cart">Carrito: ...</span>
+      <span class="pill" id="h-ord">Órdenes: ...</span>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="panel">
+        <h2>Catálogo (MongoDB + Redis Cache-Aside)</h2>
+        <div class="filters">
+          <select id="fCat">
+            <option value="">Todas las categorías</option>
+            <option value="linea_blanca">Línea Blanca</option>
+            <option value="ropa">Ropa</option>
+            <option value="electronica">Electrónica</option>
+            <option value="calzado">Calzado</option>
+          </select>
+          <input type="number" id="fMin" placeholder="Precio mín." style="width:105px" />
+          <input type="number" id="fMax" placeholder="Precio máx." style="width:105px" />
+          <button onclick="loadProducts()">Filtrar</button>
+          <span class="meta" id="cacheTag" style="align-self:center"></span>
+        </div>
+        <div id="catalogMsg" class="msg"></div>
+        <div class="grid" id="productGrid"></div>
+      </div>
+
+      <div class="panel" id="detailPanel" style="display:none">
+        <h2 id="detailTitle">Detalle de producto</h2>
+        <div id="detailBody"></div>
+        <hr />
+        <h3>Reseñas</h3>
+        <div id="reviewsList"></div>
+        <div class="filters" style="margin-top:8px">
+          <input id="rAutor" placeholder="Tu nombre" value="Ana Martínez" />
+          <select id="rCal">
+            <option value="5">5 estrellas</option><option value="4">4</option>
+            <option value="3">3</option><option value="2">2</option><option value="1">1</option>
+          </select>
+          <input id="rTitulo" placeholder="Título" />
+          <input id="rComent" placeholder="Comentario" style="flex:1" />
+          <button onclick="submitReview()">Publicar reseña</button>
+        </div>
+      </div>
+    </section>
+
+    <aside>
+      <div class="panel">
+        <h2>Cliente Activo</h2>
+        <select id="clienteSelect" onchange="refreshSide()" style="width:100%">
+          <option value="11111111-1111-4111-8111-111111111111">Ana Martínez (1111...)</option>
+          <option value="22222222-2222-4222-8222-222222222222">Carlos Ramírez (2222...)</option>
+        </select>
+      </div>
+
+      <div class="panel">
+        <h2>Carrito (Redis con TTL)</h2>
+        <div id="cartMsg" class="msg"></div>
+        <div id="cartBody" class="meta">Vacío</div>
+        <div style="margin-top:10px; display:flex; gap:8px;">
+          <button onclick="confirmPurchase()">Confirmar compra</button>
+          <button class="secondary" onclick="clearCart()">Vaciar</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Historial de Compras (PostgreSQL)</h2>
+        <div id="ordersBody" class="meta">Sin órdenes aún</div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let currentProductId = null;
+    const cid = () => document.getElementById('clienteSelect').value;
+
+    function showMsg(id, text, ok) {
+      const el = document.getElementById(id);
+      el.textContent = text;
+      el.className = 'msg ' + (ok ? 'ok' : 'err');
+      setTimeout(() => { el.className = 'msg'; }, 5000);
+    }
+
+    async function checkHealth() {
+      const map = [['h-cat', '/api/catalog/health', 'Catálogo'], ['h-cart', '/api/cart/health', 'Carrito'], ['h-ord', '/api/orders/health', 'Órdenes']];
+      for (const [id, url, label] of map) {
+        const el = document.getElementById(id);
+        try {
+          const r = await fetch(url);
+          const d = await r.json();
+          el.textContent = `${label}: ${d.status}`;
+          el.className = 'pill ' + (d.status === 'ok' ? 'ok' : d.status === 'degraded' ? 'warn' : 'err');
+        } catch {
+          el.textContent = `${label}: down`;
+          el.className = 'pill err';
+        }
+      }
+    }
+
+    async function loadProducts() {
+      const params = new URLSearchParams();
+      if (fCat.value) params.set('categoria', fCat.value);
+      if (fMin.value) params.set('precioMin', fMin.value);
+      if (fMax.value) params.set('precioMax', fMax.value);
+      try {
+        const r = await fetch('/api/catalog/products?' + params.toString());
+        const d = await r.json();
+        document.getElementById('cacheTag').textContent = 'X-Cache: ' + (r.headers.get('X-Cache') || d.cache || '-');
+        const grid = document.getElementById('productGrid');
+        grid.innerHTML = (d.items || []).map(p => `
+          <div class="card">
+            <h3>${p.nombre}</h3>
+            <div class="meta">${p.categoria} · ${p.marca} · SKU: ${p.sku}</div>
+            <div class="price">$${Number(p.precio).toLocaleString('es-MX')} ${p.moneda}</div>
+            <div class="meta">Reseñas: ${p.resumenResenas?.promedio ?? 0} ★ (${p.resumenResenas?.total ?? 0})</div>
+            <div style="margin-top:8px; display:flex; gap:6px;">
+              <button class="secondary" onclick="openDetail('${p.productoId}')">Ver detalle</button>
+              <button onclick="addToCart('${p.sku}','${p.productoId}','${p.nombre.replace(/'/g, '')}',${p.precio})">+ Carrito</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        showMsg('catalogMsg', 'Error consultando catálogo: ' + e, false);
+      }
+    }
+
+    async function openDetail(id) {
+      currentProductId = id;
+      const r = await fetch('/api/catalog/products/' + id);
+      const p = await r.json();
+      document.getElementById('detailPanel').style.display = 'block';
+      document.getElementById('detailTitle').textContent = `${p.nombre} (X-Cache: ${r.headers.get('X-Cache') || '-'})`;
+      document.getElementById('detailBody').innerHTML = `<p>${p.descripcion || ''}</p><strong>Atributos específicos:</strong><pre>${JSON.stringify(p.atributos, null, 2)}</pre>`;
+      const rr = await fetch(`/api/catalog/products/${id}/reviews`);
+      const rd = await rr.json();
+      document.getElementById('reviewsList').innerHTML = (rd.items || []).map(x =>
+        `<div style="border-bottom:1px solid #eee;padding:6px 0"><strong>${x.titulo}</strong> (${x.calificacion}★) — <em>${x.autorNombre}</em><div class="meta">${x.comentario}</div></div>`
+      ).join('') || '<div class="meta">Sin reseñas todavía.</div>';
+    }
+
+    async function submitReview() {
+      if (!currentProductId) return;
+      const r = await fetch(`/api/catalog/products/${currentProductId}/reviews`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          clienteId: cid() + '-' + Date.now().toString().slice(-4),
+          autorNombre: rAutor.value, calificacion: Number(rCal.value),
+          titulo: rTitulo.value, comentario: rComent.value, compraVerificada: true
+        })
+      });
+      const d = await r.json();
+      if (r.ok) { openDetail(currentProductId); loadProducts(); }
+      else showMsg('catalogMsg', d.message || 'Error al guardar reseña', false);
+    }
+
+    async function loadCart() {
+      const r = await fetch('/api/cart/carts/' + cid());
+      const d = await r.json();
+      if (!r.ok) { document.getElementById('cartBody').textContent = d.message || 'Carrito no disponible'; return; }
+      if (!d.items || d.items.length === 0) { document.getElementById('cartBody').textContent = 'Carrito vacío'; return; }
+      document.getElementById('cartBody').innerHTML = d.items.map(i => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid #eee;">
+          <div><strong>${i.sku}</strong> × ${i.cantidad}<div class="meta">$${i.precio}</div></div>
+          <div>
+            <button class="secondary" onclick="patchQty('${i.sku}',${i.cantidad - 1})">-</button>
+            <button class="secondary" onclick="patchQty('${i.sku}',${i.cantidad + 1})">+</button>
+            <button class="danger" onclick="delItem('${i.sku}')">x</button>
+          </div>
+        </div>
+      `).join('') + `<div class="price">Subtotal: $${d.subtotal} MXN</div><div class="meta">TTL restante: ${d.ttlSeconds}s</div>`;
+    }
+
+    async function addToCart(sku, productoId, nombre, precio) {
+      await fetch(`/api/cart/carts/${cid()}/items`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ sku, productoId, nombre, precio, cantidad: 1 })
+      });
+      loadCart();
+    }
+    async function patchQty(sku, cantidad) {
+      await fetch(`/api/cart/carts/${cid()}/items/${sku}`, {
+        method: 'PATCH', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ cantidad })
+      });
+      loadCart();
+    }
+    async function delItem(sku) {
+      await fetch(`/api/cart/carts/${cid()}/items/${sku}`, { method: 'DELETE' });
+      loadCart();
+    }
+    async function clearCart() {
+      await fetch(`/api/cart/carts/${cid()}`, { method: 'DELETE' });
+      loadCart();
+    }
+
+    async function confirmPurchase() {
+      const r = await fetch('/api/orders/orders/confirm', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ clienteId: cid() })
+      });
+      const d = await r.json();
+      if (r.ok) {
+        showMsg('cartMsg', `Orden confirmada: ${d.ordenId} — Total $${d.total} MXN`, true);
+        loadCart(); loadOrders();
+      } else {
+        showMsg('cartMsg', `${d.error || 'ERROR'}: ${d.message}`, false);
+      }
+    }
+
+    async function loadOrders() {
+      const r = await fetch('/api/orders/orders/customer/' + cid());
+      const d = await r.json();
+      if (!r.ok || !d.orders || d.orders.length === 0) {
+        document.getElementById('ordersBody').textContent = 'Sin compras registradas';
+        return;
+      }
+      document.getElementById('ordersBody').innerHTML = d.orders.map(o => `
+        <div style="border-bottom:1px solid #eee;padding:6px 0;">
+          <div><strong>${o.estado}</strong> — $${o.total} MXN</div>
+          <div class="meta">${o.ordenId}</div>
+          <div class="meta">${(o.items || []).map(i => `${i.sku} (x${i.cantidad})`).join(', ')}</div>
+        </div>
+      `).join('');
+    }
+
+    function refreshSide() { loadCart(); loadOrders(); }
+    checkHealth(); loadProducts(); refreshSide();
+  </script>
+</body>
+</html>

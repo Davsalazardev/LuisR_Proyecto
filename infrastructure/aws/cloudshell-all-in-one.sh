@@ -169,6 +169,12 @@ server {
         proxy_pass http://orders_upstream/;
         error_page 502 503 504 = @service_unavailable;
     }
+    location / {
+        root /var/www/html;
+        index index.html;
+        try_files $uri $uri/ /index.html;
+    }
+
     location @service_unavailable {
         default_type application/json;
         return 503 '{"error":"SERVICE_UNAVAILABLE","message":"El microservicio solicitado no responde temporalmente."}';
