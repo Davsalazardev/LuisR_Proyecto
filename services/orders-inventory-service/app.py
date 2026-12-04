@@ -6,8 +6,10 @@ import os
 import httpx
 from flask import Flask, Response, jsonify, request
 from storage import (
+    AuthError,
     DatabaseUnavailableError,
     DomainError,
+    DuplicateAccountError,
     InsufficientStockError,
     create_store,
 )
@@ -29,6 +31,37 @@ def handle_db_down(exc: DatabaseUnavailableError):
 def health():
     info = store.health()
     return jsonify(info), (200 if info["status"] == "ok" else 503)
+
+
+@app.post("/auth/register")
+def register_customer():
+    body = request.get_json(silent=True) or {}
+    try:
+        user = store.register_customer(
+            nombre=body.get("nombre", ""),
+            email=body.get("email", ""),
+            password=body.get("password", ""),
+        )
+        return jsonify(user), 201
+    except DuplicateAccountError as exc:
+        return jsonify({"error": "EMAIL_EXISTS", "message": str(exc)}), 409
+    except DomainError as exc:
+        return jsonify({"error": "VALIDATION_ERROR", "message": str(exc)}), 400
+
+
+@app.post("/auth/login")
+def login_customer():
+    body = request.get_json(silent=True) or {}
+    try:
+        user = store.login_customer(
+            identifier=body.get("identifier") or body.get("email") or "",
+            password=body.get("password", ""),
+        )
+        return jsonify(user), 200
+    except AuthError as exc:
+        return jsonify({"error": "AUTH_FAILED", "message": str(exc)}), 401
+    except DomainError as exc:
+        return jsonify({"error": "VALIDATION_ERROR", "message": str(exc)}), 400
 
 
 @app.get("/inventory")
@@ -61,6 +94,7 @@ def update_inventory(sku: str):
     return jsonify(updated), 200
 
 
+@app.post("/confirm")
 @app.post("/orders/confirm")
 def confirm_order():
     body = request.get_json(silent=True) or {}
@@ -114,12 +148,14 @@ def confirm_order():
     return jsonify(order), 201
 
 
+@app.get("/customer/<cliente_id>")
 @app.get("/orders/customer/<cliente_id>")
 def customer_history(cliente_id: str):
     orders = store.customer_orders(cliente_id)
     return jsonify({"clienteId": cliente_id, "count": len(orders), "orders": orders}), 200
 
 
+@app.get("/recommendations/<sku>")
 @app.get("/orders/recommendations/<sku>")
 def recommendations(sku: str):
     recs = store.recommendations(sku)

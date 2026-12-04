@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -19,8 +22,33 @@ class DomainError(Exception):
     """Error 400/404 de negocio (cliente o SKU inexistente, carrito vacío)."""
 
 
+class AuthError(Exception):
+    """Error 401 de autenticación (cuenta inexistente o contraseña incorrecta)."""
+
+
+class DuplicateAccountError(Exception):
+    """Error 409 cuando ya existe una cuenta con ese correo."""
+
+
 class DatabaseUnavailableError(Exception):
     """Error 503 cuando PostgreSQL no responde."""
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100_000).hex()
+    return f"pbkdf2_sha256${salt}${dk}"
+
+
+def verify_password(password: str, stored: Optional[str]) -> bool:
+    if not stored or not stored.startswith("pbkdf2_sha256$"):
+        return False
+    parts = stored.split("$")
+    if len(parts) != 3:
+        return False
+    _, salt, expected = parts
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100_000).hex()
+    return hmac.compare_digest(dk, expected)
 
 
 class PostgresOrdersStore:
@@ -29,6 +57,86 @@ class PostgresOrdersStore:
             "DATABASE_URL",
             "postgresql://orders_admin:orders_pass@postgres-orders:5432/tienda_ordenes",
         )
+        self._auth_ready = False
+
+    def _ensure_auth_column(self, conn) -> None:
+        if self._auth_ready:
+            return
+        with conn.cursor() as cur:
+            cur.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS password_hash TEXT;")
+        conn.commit()
+        self._auth_ready = True
+
+    def register_customer(self, nombre: str, email: str, password: str) -> Dict[str, Any]:
+        import psycopg2
+
+        nombre = (nombre or "").strip()
+        email_norm = (email or "").strip().lower()
+        if len(nombre) < 2 or len(nombre) > 120:
+            raise DomainError("El nombre debe tener entre 2 y 120 caracteres.")
+        if "@" not in email_norm or "." not in email_norm.split("@")[-1]:
+            raise DomainError("Ingresa un correo electrónico válido.")
+        if len(password or "") < 4:
+            raise DomainError("La contraseña debe tener al menos 4 caracteres.")
+
+        pw_hash = hash_password(password)
+        conn = self._connect()
+        try:
+            self._ensure_auth_column(conn)
+            with conn.cursor() as cur:
+                cur.execute("SELECT cliente_id FROM clientes WHERE LOWER(email) = %s;", (email_norm,))
+                if cur.fetchone():
+                    raise DuplicateAccountError("Ya existe una cuenta registrada con ese correo.")
+                cur.execute(
+                    """
+                    INSERT INTO clientes (nombre, email, password_hash)
+                    VALUES (%s, %s, %s)
+                    RETURNING cliente_id, nombre, email;
+                    """,
+                    (nombre, email_norm, pw_hash),
+                )
+                row = cur.fetchone()
+            conn.commit()
+            return {"clienteId": str(row[0]), "nombre": row[1], "email": row[2]}
+        except (DuplicateAccountError, DomainError):
+            conn.rollback()
+            raise
+        except psycopg2.IntegrityError as exc:
+            conn.rollback()
+            raise DuplicateAccountError("Ya existe una cuenta registrada con ese correo.") from exc
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise DatabaseUnavailableError(str(exc).split("\n")[0]) from exc
+        finally:
+            conn.close()
+
+    def login_customer(self, identifier: str, password: str) -> Dict[str, Any]:
+        ident = (identifier or "").strip().lower()
+        if not ident or not password:
+            raise DomainError("Ingresa tu correo o usuario y contraseña.")
+        conn = self._connect()
+        try:
+            self._ensure_auth_column(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT cliente_id, nombre, email, password_hash
+                      FROM clientes
+                     WHERE (LOWER(email) = %s OR LOWER(nombre) = %s)
+                       AND password_hash IS NOT NULL
+                     ORDER BY (LOWER(email) = %s) DESC, creado_en DESC;
+                    """,
+                    (ident, ident, ident),
+                )
+                rows = cur.fetchall()
+            if not rows:
+                raise AuthError("Cuenta no encontrada. Regístrate primero.")
+            for row in rows:
+                if verify_password(password, row[3]):
+                    return {"clienteId": str(row[0]), "nombre": row[1], "email": row[2]}
+            raise AuthError("Contraseña incorrecta.")
+        finally:
+            conn.close()
 
     def _connect(self):
         import psycopg2
@@ -269,6 +377,47 @@ class InMemoryOrdersStore:
     def _check_up(self) -> None:
         if self.db_down:
             raise DatabaseUnavailableError("PostgreSQL apagado (simulación)")
+
+    def register_customer(self, nombre: str, email: str, password: str) -> Dict[str, Any]:
+        self._check_up()
+        nombre = (nombre or "").strip()
+        email_norm = (email or "").strip().lower()
+        if len(nombre) < 2 or len(nombre) > 120:
+            raise DomainError("El nombre debe tener entre 2 y 120 caracteres.")
+        if "@" not in email_norm or "." not in email_norm.split("@")[-1]:
+            raise DomainError("Ingresa un correo electrónico válido.")
+        if len(password or "") < 4:
+            raise DomainError("La contraseña debe tener al menos 4 caracteres.")
+        with self._lock:
+            for c in self.clientes.values():
+                if (c.get("email") or "").lower() == email_norm:
+                    raise DuplicateAccountError("Ya existe una cuenta registrada con ese correo.")
+            cid = str(uuid.uuid4())
+            self.clientes[cid] = {
+                "nombre": nombre,
+                "email": email_norm,
+                "password_hash": hash_password(password),
+            }
+            return {"clienteId": cid, "nombre": nombre, "email": email_norm}
+
+    def login_customer(self, identifier: str, password: str) -> Dict[str, Any]:
+        self._check_up()
+        ident = (identifier or "").strip().lower()
+        if not ident or not password:
+            raise DomainError("Ingresa tu correo o usuario y contraseña.")
+        with self._lock:
+            matches = [
+                (cid, c) for cid, c in self.clientes.items()
+                if c.get("password_hash")
+                and ((c.get("email") or "").lower() == ident or (c.get("nombre") or "").lower() == ident)
+            ]
+            if not matches:
+                raise AuthError("Cuenta no encontrada. Regístrate primero.")
+            matches.sort(key=lambda pair: (pair[1].get("email") or "").lower() != ident)
+            for cid, c in matches:
+                if verify_password(password, c.get("password_hash")):
+                    return {"clienteId": cid, "nombre": c["nombre"], "email": c["email"]}
+            raise AuthError("Contraseña incorrecta.")
 
     def health(self) -> Dict[str, Any]:
         return {
